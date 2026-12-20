@@ -1,0 +1,31 @@
+name: clip
+on:
+  workflow_dispatch:
+    inputs:
+      job_b64:
+        description: base64 of the clip job json
+        required: true
+permissions:
+  contents: write
+jobs:
+  clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          pip install -q faster-whisper numpy pillow yt-dlp
+      - name: render
+        run: |
+          echo "${{ inputs.job_b64 }}" | base64 -d > job.json
+          mkdir -p out
+          python3 clip_engine.py job.json
+      - name: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="clip-${{ github.run_id }}"
+          gh release create "$TAG" out/clip.mp4 --title "$TAG" --notes "clip engine output"
