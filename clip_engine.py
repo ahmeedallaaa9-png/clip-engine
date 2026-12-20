@@ -143,6 +143,20 @@ def remap_captions(captions, removed):
     return out
 
 
+def drop_unsure(captions, min_conf=0.50):
+    """A missing caption is invisible; a wrong one is not. Drop low-confidence cards
+    and one-word fragments that do not end a sentence."""
+    keep = []
+    for c in captions:
+        if c.get("conf") is not None and c["conf"] < min_conf:
+            continue
+        words = c["text"].split()
+        if len(words) < 2 and not c["text"].strip().endswith((".", "?", "!")):
+            continue
+        keep.append(c)
+    return keep
+
+
 def mask_captions(captions):
     """Mask profanity in the caption text and return the spans to mute in the audio."""
     spans = []
@@ -219,22 +233,25 @@ def transcribe(path, model_size="small.en"):
                            word_timestamps=True, beam_size=5)
     words = []
     for s in segs:
+        # a segment the model is unsure about, or one it thinks is not speech, is dropped
+        if getattr(s, "avg_logprob", 0) < -1.0 or getattr(s, "no_speech_prob", 0) > 0.6:
+            continue
         for w in (s.words or []):
             t = w.word.strip()
             if t:
-                words.append((w.start, w.end, t))
+                words.append((w.start, w.end, t, float(getattr(w, "probability", 1.0))))
     return chunk_words(words)
 
 
 def chunk_words(words, max_words=4, max_dur=2.2, max_gap=0.6):
     """Group words into short caption cards, the way a clipper would."""
     chunks, cur = [], []
-    for i, (a, b, t) in enumerate(words):
+    for i, (a, b, t, pr) in enumerate(words):
         if cur:
             gap = a - cur[-1][1]
             if len(cur) >= max_words or (b - cur[0][0]) > max_dur or gap > max_gap:
                 chunks.append(cur); cur = []
-        cur.append((a, b, t))
+        cur.append((a, b, t, pr))
         if t.endswith((".", "?", "!", ",")) and len(cur) >= 2:
             chunks.append(cur); cur = []
     if cur:
@@ -242,8 +259,10 @@ def chunk_words(words, max_words=4, max_dur=2.2, max_gap=0.6):
     out = []
     for c in chunks:
         text = " ".join(w[2] for w in c)
+        conf = min(w[3] for w in c)
         out.append({"start": round(c[0][0], 3), "end": round(c[-1][1] + 0.12, 3),
-                    "text": text, "words": [[round(w[0], 3), round(w[1], 3), w[2]] for w in c]})
+                    "text": text, "conf": round(conf, 3),
+                    "words": [[round(w[0], 3), round(w[1], 3), w[2]] for w in c]})
     # never let a card outlive the next one
     for i in range(len(out) - 1):
         out[i]["end"] = min(out[i]["end"], out[i + 1]["start"])
@@ -372,8 +391,8 @@ def make_clip(job, workdir=None):
         if not captions:
             captions = transcribe(src)
             # drop words outside the chosen window
-            captions = [c for c in captions
-                        if c["end"] > offset and c["start"] < offset + (end - start)]
+            captions = drop_unsure([c for c in captions
+                                    if c["end"] > offset and c["start"] < offset + (end - start)])
             for c in captions:
                 c["start"] = max(0.0, c["start"] - offset)
                 c["end"] = min(end - start, c["end"] - offset)
