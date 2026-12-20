@@ -316,7 +316,10 @@ def compose(src, src_offset, dur, captions, hook, credit, out, fps=30, crf=20, w
     build_ass(hook, captions, credit, ass, cfg)
     g = LAYOUT["game"]; f = LAYOUT["face"]
     pre, vbase, fbase, abase = "", "[0:v]", "[0:v]", "[0:a]"
-    if intervals and len(intervals) > 1:
+    trimmed = bool(intervals) and (len(intervals) > 1
+                                   or intervals[0][0] > 0.01
+                                   or intervals[0][1] < dur - 0.01)
+    if trimmed:
         legs = ""
         for i, (a, b) in enumerate(intervals):
             legs += (f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}];"
