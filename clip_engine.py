@@ -152,12 +152,28 @@ def fetch_source(url, start, end, workdir, pad=2.0):
     raise RuntimeError("download produced no file")
 
 
+def _load_audio(path):
+    """Decode with ffmpeg and hand faster-whisper a float32 array (no PyAV decoding)."""
+    import numpy as np
+    import wave
+    tmp = os.path.join(tempfile.mkdtemp(prefix="aud-"), "a.wav")
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path,
+                        "-ar", "16000", "-ac", "1", "-f", "wav", tmp], check=True)
+        with wave.open(tmp, "rb") as w:
+            raw = w.readframes(w.getnframes())
+        return np.frombuffer(raw, dtype=np.int16).astype("float32") / 32768.0
+    finally:
+        shutil.rmtree(os.path.dirname(tmp), ignore_errors=True)
+
+
 def transcribe(path, model_size="small.en"):
     """Word-timestamped transcript -> caption chunks (seconds, relative to path start)."""
     from faster_whisper import WhisperModel
     m = WhisperModel(model_size, device="cpu", compute_type="int8",
                      download_root=os.path.expanduser("~/.cache/faster-whisper"))
-    segs, _ = m.transcribe(path, language="en", vad_filter=True,
+    audio = _load_audio(path)
+    segs, _ = m.transcribe(audio, language="en", vad_filter=True,
                            word_timestamps=True, beam_size=5)
     words = []
     for s in segs:
