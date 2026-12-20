@@ -146,10 +146,17 @@ def fetch_source(url, start, end, workdir, pad=2.0):
     run(["yt-dlp", "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
          "--download-sections", fmt, "--force-keyframes-at-cuts",
          "-o", out, url])
-    for f in os.listdir(workdir):
-        if f.startswith("source."):
-            return os.path.join(workdir, f), start - pre
-    raise RuntimeError("download produced no file")
+    raw = next((os.path.join(workdir, f) for f in os.listdir(workdir)
+                if f.startswith("source.")), None)
+    if not raw:
+        raise RuntimeError("download produced no file")
+    # re-cut so the file starts exactly at the chosen moment: downloaded sections can
+    # begin on an earlier keyframe, which would shift every later timestamp
+    exact = os.path.join(workdir, "section.mp4")
+    run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start - pre:.3f}", "-i", raw,
+         "-t", f"{end - start + 0.5:.3f}", "-c:v", "libx264", "-preset", "ultrafast",
+         "-crf", "18", "-c:a", "aac", "-movflags", "+faststart", exact])
+    return exact, 0.0
 
 
 def _load_audio(path):
