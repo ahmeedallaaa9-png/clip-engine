@@ -44,13 +44,30 @@ def _sharp_profile(path, t0, dur, fps=4):
         subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
                         "-i", path, "-vf", f"fps={fps},scale=320:-1",
                         "-y", os.path.join(tmp, "f%04d.png")], check=True)
-        vals = []
+        vals, prev = [], None
         for f in sorted(os.listdir(tmp)):
             a = np.asarray(Image.open(os.path.join(tmp, f)).convert("L"), dtype=np.float32)
             vals.append(float(np.var(np.diff(a, axis=1)) + np.var(np.diff(a, axis=0))))
+            prev = a
         return vals
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _motion_profile(path, t0, dur, fps=4):
+    """Mean frame-to-frame difference: high while the camera pans or a transition runs."""
+    import numpy as np
+    from PIL import Image
+    tmp = tempfile.mkdtemp(prefix="motion-")
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}",
+                        "-i", path, "-vf", f"fps={fps},scale=160:-1",
+                        "-y", os.path.join(tmp, "f%04d.png")], check=True)
+        frames = [np.asarray(Image.open(os.path.join(tmp, f)).convert("L"), dtype=np.float32)
+                  for f in sorted(os.listdir(tmp))]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return [float(np.mean(np.abs(frames[i] - frames[i - 1]))) for i in range(1, len(frames))]
 
 
 def plan_intervals(path, t0, dur, guard=True, fps=4, ratio=0.45, min_run=0.45, min_keep=0.35):
@@ -62,6 +79,15 @@ def plan_intervals(path, t0, dur, guard=True, fps=4, ratio=0.45, min_run=0.45, m
     if len(vals) < 4:
         return [(0.0, dur)], []
     med = statistics.median(vals)
+    mot = _motion_profile(path, t0, dur, fps)
+    if mot:
+        mmed = statistics.median(mot) or 1.0
+        for i, m in enumerate(mot[:len(vals)]):
+            # unusable = soft picture (menu, blur, cross-fade) or a fast pan that keeps detail
+            soft = vals[i] < 0.65 * med
+            pan = vals[i] < 0.45 * med and m > 1.3 * mmed
+            if soft or pan:
+                vals[i] = 0.0
     # the first frame is the thumbnail: never open on a pan. Find the first sharp
     # sample near the head (stricter bar than the mid-clip threshold) and drop before it.
     head_t = 0.0
@@ -93,7 +119,16 @@ def plan_intervals(path, t0, dur, guard=True, fps=4, ratio=0.45, min_run=0.45, m
         keep.append((cur, dur))
     if not keep:
         return [(0.0, dur)], []
-    return keep, [(a, b) for a, b in runs]
+    # a stub of a shot is worse than no shot: fold anything under 1.2s into the cut
+    solid, dropped = [], []
+    for a, b in keep:
+        if b - a >= 1.2:
+            solid.append((a, b))
+        else:
+            dropped.append((a, b))
+    if not solid:
+        return [(0.0, dur)], []
+    return solid, [(a, b) for a, b in runs] + dropped
 
 
 def remap_captions(captions, removed):
