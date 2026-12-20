@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-core
-          pip install -q faster-whisper numpy pillow yt-dlp
+          pip install -q 'faster-whisper==1.2.1' 'huggingface_hub==0.34.4' numpy pillow yt-dlp
       - name: render
         run: |
           echo "${{ inputs.job_b64 }}" | base64 -d > job.json
